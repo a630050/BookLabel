@@ -132,7 +132,7 @@ details.card[open] > summary::before { content: '▾ '; }
       <input type="file" id="fileInput" accept=".xls,.xlsx">
       <span id="importInfo" class="import-info"></span>
     </div>
-    <p style="font-size:12px; color:#888; margin-top:8px;">可直接匯入巨曜系統匯出的【登錄簿】xls 檔案，或使用上方範本自行填寫。</p>
+    <p style="font-size:12px; color:#888; margin-top:8px;">可直接匯入巨曜系統匯出的【書標】(優先推薦)或【登錄簿】xls 檔案，或使用上方範本自行填寫。</p>
   </div>
 
   <div class="columns">
@@ -700,6 +700,33 @@ details.card[open] > summary::before { content: '▾ '; }
     return null;
   }
 
+  // 標籤報表（如 E0164R5）：每個儲存格是一張書標，內容以換行分隔：
+  // [特藏號] 分類號 著者號 [冊次/複本] 登錄號（最後一行必為登錄號），此格式沒有書名
+  const ACC_NO_RE = /^(?=.*\d)[A-Za-z0-9-]{3,}$/;
+  function parseLabelSheet(json) {
+    const books = [];
+    for (const row of json) {
+      for (const cell of row) {
+        if (typeof cell !== 'string' || !cell.includes('\n')) continue;
+        const lines = cell.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        if (lines.length < 2) continue;
+        const accNo = lines[lines.length - 1];
+        if (!ACC_NO_RE.test(accNo)) continue;
+        const body = lines.slice(0, -1);
+        let ci = body.findIndex(l => /^\d/.test(l)); // 分類號：第一個以數字開頭的行，其前面的行視為特藏號
+        if (ci < 0) ci = 0;
+        books.push({
+          accNo,
+          title: '',
+          callNo: [body[ci], body[ci + 1]].filter(Boolean).join('/'),
+          volume: body.slice(ci + 2).join('/'),
+          special: body.slice(0, ci).join(' ')
+        });
+      }
+    }
+    return books;
+  }
+
   fileInput.addEventListener('change', function(e) {
     const file = e.target.files[0];
     if (!file) return;
@@ -714,6 +741,7 @@ details.card[open] > summary::before { content: '▾ '; }
 
         allBooks = [];
         const header = findHeaderRow(json);
+        const labelBooks = header ? [] : parseLabelSheet(json);
         if (header) {
           const { headerRowIndex, colMap } = header;
           const accIdx = colMap['登錄號'];
@@ -737,6 +765,8 @@ details.card[open] > summary::before { content: '▾ '; }
             const special = specialIdx !== undefined ? String(row[specialIdx] || '').trim() : '';
             allBooks.push({ accNo, title, callNo, author, volume, special });
           }
+        } else if (labelBooks.length > 0) {
+          allBooks = labelBooks;
         } else {
           // Fallback: no recognizable header, assume legacy raw layout
           // (col0=登錄號, col1=書名, col4=冊次, col5=特藏號, col6=索書號), with an optional single title row
